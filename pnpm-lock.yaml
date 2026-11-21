@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@fefeding/ppt-parser':
-        specifier: 1.0.32
-        version: 1.0.32
+        specifier: 1.0.33
+        version: 1.0.33
       '@pdf-lib/fontkit':
         specifier: ^1.1.1
         version: 1.1.1
@@ -351,8 +351,8 @@ packages:
   '@fast-csv/parse@4.3.6':
     resolution: {integrity: sha512-uRsLYksqpbDmWaSmzvJcuApSEe38+6NQZBUsuAyMZKqHxH0g1wcJgsKUvN3WC8tewaqFjBMMGrkHmC+T7k8LvA==}
 
-  '@fefeding/ppt-parser@1.0.32':
-    resolution: {integrity: sha512-XAFt/poOJY/B92Uz3e7i0hOeVW59btC0JvHczWMoRnwJ6KhwHqh2f9sUQ3l66tBDa/viBlyn9Xgavaw/smLPcA==}
+  '@fefeding/ppt-parser@1.0.33':
+    resolution: {integrity: sha512-w2g7yMC2a/O47TuyMNN5CBMOpIP019sztZDL86apQFyGKXckbSe/7oNhRisopR8tcbSacPpd+WeQZYAjxNf3Xw==}
     engines: {node: '>=16.0.0', npm: '>=8.0.0'}
 
   '@iconify/types@2.0.0':
@@ -2682,9 +2682,14 @@ snapshots:
       lodash.isundefined: 3.0.1
       lodash.uniq: 4.5.0
 
-  '@fefeding/ppt-parser@1.0.32':
+  '@fefeding/ppt-parser@1.0.33':
     dependencies:
+      '@pdf-lib/fontkit': 1.1.1
+      docx: 9.12.0
       jszip: 3.10.2
+      marked: 18.1.1
+      parse5: 8.0.1
+      pdf-lib: 1.17.1
       tinycolor2: 1.6.0
 
   '@iconify/types@2.0.0': {}

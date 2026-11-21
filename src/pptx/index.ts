@@ -27,6 +27,18 @@ import { resolvePptxAssetRefs } from './asset-refs';
 export type { PptxDocument } from '@fefeding/ppt-parser';
 export { PPTXShapeUtils, presetShapePath, createStore, createActions, renderChartSVG, updateDiagramTexts } from '@fefeding/ppt-parser';
 export { normalizeDoc, normalizeElement } from '@fefeding/ppt-parser';
+// 编辑器内核工具（ppt-parser 1.0.33 起从各插件下沉到主库）：智能吸附、动画时长归一、
+// dataURL 去前缀与切速常量，供 VS Code 等消费者复用，避免在 UI 层重复实现产生漂移。
+// base64ToBytes/bytesToBase64 由 core/input 提供（语义相同），此处不再重复导出。
+export {
+  snapBox,
+  animDurationMs,
+  stripDataUrl,
+  TRANSITION_SPEEDS,
+  type SnapBoxRect,
+  type SnapGuide,
+  type SnapResult
+} from '@fefeding/ppt-parser';
 // 编辑核心与编辑器 UI 常量：供 VS Code 插件（及任何需要直接编辑 PPTX 的消费者）
 // 复用 ppt-parser 的编辑器能力。docFromPptx/docToPptx 是编辑器文档模型的序列化入口，
 // 其余为 ribbon/dialogs 所需的展示常量。

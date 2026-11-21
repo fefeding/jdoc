@@ -64,6 +64,23 @@ describe('pptx：解析', () => {
     });
 });
 
+describe('pptx：编辑器工具（ppt-parser 1.0.33 下沉）', () => {
+    it('重导出吸附/时长/去前缀工具并透传主库行为', async () => {
+        const { snapBox, animDurationMs, stripDataUrl, TRANSITION_SPEEDS } = await import('../src/pptx/index');
+        expect(animDurationMs(0.5)).toBe(500);
+        expect(stripDataUrl('data:image/png;base64,AAAA')).toBe('AAAA');
+        const snap = snapBox(
+            { x: 1178, y: 120, width: 100, height: 50 },
+            [],
+            { width: 1280, height: 720 },
+            1
+        );
+        expect(snap.dx).toBe(2);
+        expect(snap.guides.some((g: { type: string; pos: number }) => g.type === 'v' && g.pos === 1280)).toBe(true);
+        expect(TRANSITION_SPEEDS.some((s: { value: number }) => s.value === 500)).toBe(true);
+    });
+});
+
 describe('detectFormat：真实文件识别', () => {
     it('识别生成的四种文件', async () => {
         const pptxBytes = await jsonToPptx({ slides: [{ elements: [] }] });

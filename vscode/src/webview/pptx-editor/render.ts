@@ -94,6 +94,14 @@ const SVG_DASH_MAP = {
   sysDash: '5, 2', sysDot: '2, 5', sysDashDot: '5, 2, 1, 5', sysDashDotDot: '5, 2, 1, 5, 1, 5'
 };
 
+/**
+ * a:grpFill：子形状的 `{ type: 'group' }` 填充继承所属组合的填充（ppt-parser 1.0.33 起保留该语义）。
+ * 没有可继承的填充时按无填充处理，避免 `withAlpha(undefined)` 产生非法颜色。
+ */
+function resolveFill(fill, groupFill) {
+  return fill && fill.type === 'group' ? (groupFill ?? 'none') : fill;
+}
+
 function boxStyle(el) {
   const r = elementRect(el);
   return {
@@ -104,10 +112,10 @@ function boxStyle(el) {
   };
 }
 
-function shapeVisual(el) {
+function shapeVisual(el, groupFill?) {
   const style = {};
   const effects = {};
-  const fill = el.fill;
+  const fill = resolveFill(el.fill, groupFill);
   if (fill && fill !== 'none') {
     if (typeof fill === 'string') {
       style.background = normalizeColor(fill) || 'transparent';
@@ -804,8 +812,8 @@ function renderTableBody(el, ctx) {
 }
 
 /** 形状填充色（SVG path 用）：字符串/solid 色返回 #RRGGBB，渐变取首停色，图片/图案返回 null（回退 CSS 渲染） */
-function presetFillColor(el) {
-  const f = el.fill;
+function presetFillColor(el, groupFill?) {
+  const f = resolveFill(el.fill, groupFill);
   if (f == null || f === 'none') return 'none';
   if (typeof f === 'string') return normalizeColor(f);
   // transparency 是 0..100 透明度，需转 rgba（与 shapeVisual 的 CSS 路径保持一致）
@@ -819,8 +827,8 @@ function presetFillColor(el) {
  * 此前渐变形状走 CSS 管线（border-radius / clip-path 近似），月亮/太阳/云朵等复杂轮廓会被画错；
  * 改为在 SVG 内定义 linearGradient/radialGradient，形状本体与预览端完全一致。
  */
-function presetGradientDef(el): { def: Element; ref: string } | null {
-  const f = el.fill;
+function presetGradientDef(el, groupFill?): { def: Element; ref: string } | null {
+  const f = resolveFill(el.fill, groupFill);
   if (!f || f.type !== 'gradient') return null;
   const stops = (f.stops || []).slice().sort((a, b) => a.position - b.position);
   if (stops.length < 2) return null;
@@ -861,14 +869,14 @@ function presetGradientDef(el): { def: Element; ref: string } | null {
 }
 
 /** 预设几何 SVG（与预览端同源公式），不支持或需 CSS 填充时返回 null */
-function presetShapeSvg(el) {
+function presetShapeSvg(el, groupFill?) {
   if (!el.shapeType) return null;
-  const f = el.fill;
+  const f = resolveFill(el.fill, groupFill);
   const isGradient = !!(f && typeof f === 'object' && f.type === 'gradient');
-  const fill = presetFillColor(el);
+  const fill = presetFillColor(el, groupFill);
   // 渐变形状此前被 presetFillColor 压成「首个停点的纯色」，导致只有纯色渐变看起来正常；
   // 这里改用 SVG 渐变定义，形状本体与预览端一致。
-  const grad = isGradient ? presetGradientDef(el) : null;
+  const grad = isGradient ? presetGradientDef(el, groupFill) : null;
   if (fill === null && !grad) return null;
   // rect 默认走 CSS（渐变/圆角渲染精度更高）；仅纯色/无填充时改用 SVG，
   // 使虚线边框的 dasharray 与预览端一致（CSS border-style: dashed 的 dash 长度≈3×线宽，
@@ -972,10 +980,10 @@ function custGeomPathD(cg, W, H) {
 }
 
 /** 自定义几何（a:custGeom）SVG */
-function custGeomSvg(el) {
+function custGeomSvg(el, groupFill?) {
   const cg = el.custGeom;
   if (!cg || !Array.isArray(cg.paths) || !cg.paths.length) return null;
-  const fill = presetFillColor(el);
+  const fill = presetFillColor(el, groupFill);
   const NS = 'http://www.w3.org/2000/svg';
   const EW = el.width || 100, EH = el.height || 100;
   const d = custGeomPathD(cg, EW, EH);
@@ -1005,6 +1013,10 @@ function custGeomSvg(el) {
 }
 
 export function renderElement(el, ctx = {}) {
+  // 组合自身的填充下发给子元素（a:grpFill）；嵌套组合逐层继承。
+  const groupFill = el.type === 'group'
+    ? (resolveFill(el.fill, ctx.groupFill) ?? ctx.groupFill)
+    : ctx.groupFill;
   const node = h('div', {
     class: `el el-${el.type}${el.locked ? ' locked' : ''}${el.hidden ? ' hidden-el' : ''}`,
     dataset: { id: el.id, type: el.type }
@@ -1020,17 +1032,17 @@ export function renderElement(el, ctx = {}) {
       const needsShapeBg = el.shapeType && el.shapeType !== 'rect';
       const needsTextBoxBg = el.fill || (el.line && el.line !== 'none');
       if (needsShapeBg || needsTextBoxBg) {
-        const { effects } = shapeVisual(el);
+        const { effects } = shapeVisual(el, groupFill);
         // 阴影 / 发光：带形状底（弧线/饼图/椭圆等）的描边/填充层背后放一层 SVG 滤镜
         if (effects && (effects.shadow || effects.glow)) {
-          const fx = shapeEffectSvg(el, effects);
+          const fx = shapeEffectSvg(el, effects, groupFill);
           if (fx) node.appendChild(fx);
         }
-        const presetSvg = needsShapeBg ? presetShapeSvg(el) : null;
+        const presetSvg = needsShapeBg ? presetShapeSvg(el, groupFill) : null;
         if (presetSvg) {
           node.appendChild(presetSvg);
         } else {
-          const { style } = shapeVisual(el);
+          const { style } = shapeVisual(el, groupFill);
           const geo = needsShapeBg ? shapeGeometry(el) : {};
           const bg = h('div', { style: { position: 'absolute', inset: '0' } });
           Object.assign(bg.style, style, geo);
@@ -1137,7 +1149,7 @@ export function renderElement(el, ctx = {}) {
         svg.appendChild(line);
         node.appendChild(svg);
       } else {
-        const { style, effects } = shapeVisual(el);
+        const { style, effects } = shapeVisual(el, groupFill);
         const geo = shapeGeometry(el);
         // 水平/垂直翻转（a:xfrm/@flipH/@flipV）
         const fx = el.flipH ? 'scaleX(-1)' : '';
@@ -1146,7 +1158,7 @@ export function renderElement(el, ctx = {}) {
 
         // 阴影 / 发光：在形状背后放一层 SVG 滤镜（与预览端 pptxToHtml 同算法，不被 clip-path 裁掉）
         if (effects && (effects.shadow || effects.glow)) {
-          const fx = shapeEffectSvg(el, effects);
+          const fx = shapeEffectSvg(el, effects, groupFill);
           if (fx) {
             if (flip) fx.style.transform = flip;
             node.appendChild(fx);
@@ -1154,14 +1166,14 @@ export function renderElement(el, ctx = {}) {
         }
 
         // 自定义自由曲线/任意多边形（a:custGeom）：优先用 custGeom 路径渲染
-        const custSvg = custGeomSvg(el);
+        const custSvg = custGeomSvg(el, groupFill);
         if (custSvg) {
           node.appendChild(custSvg);
           break;
         }
 
         // 预设几何 SVG（与预览端同源公式）；图片/图案填充或未实现 preset 时回退 CSS 渲染
-        const presetSvg = presetShapeSvg(el);
+        const presetSvg = presetShapeSvg(el, groupFill);
         if (presetSvg) {
           node.appendChild(presetSvg);
           break;
@@ -1235,7 +1247,7 @@ export function renderElement(el, ctx = {}) {
       const gx = rel ? 0 : (el.x || 0);
       const gy = rel ? 0 : (el.y || 0);
       for (const child of el.children || []) {
-        const cn = renderElement(child, ctx);
+        const cn = renderElement(child, { ...ctx, groupFill });
         cn.style.left = `${(child.x || 0) - gx}px`;
         cn.style.top = `${(child.y || 0) - gy}px`;
         node.appendChild(cn);
@@ -1820,8 +1832,8 @@ function shapeGeometry(el) {
  * （clip-path 多边形 / border-radius 圆角矩形或椭圆）。
  * 无填充 + 有描边的形状（arc 弧线、noSmoking 等）用描边轮廓，避免阴影糊成实心块。
  */
-function effectGeometry(el, W, H) {
-  const fill = presetFillColor(el);
+function effectGeometry(el, W, H, groupFill?) {
+  const fill = presetFillColor(el, groupFill);
   const strokeOnly = fill === 'none' || fill == null;
   const lineColor = el.line && el.line !== 'none' ? withAlpha(el.line.color, el.line.transparency || 0) : null;
   const lineW = el.line && el.line !== 'none' ? Math.max(0.5, ptToPx(el.line.width || 0.75)) : 0;
@@ -1888,10 +1900,10 @@ let _fxUid = 0;
  * 而把图形画成 SVG（无 clip-path）再挂滤镜就不会被裁，因此对菱形（clip-path）和椭圆（border-radius）都生效。
  * 该层放在形状本体背后，仅露出外延的光晕/阴影。
  */
-function shapeEffectSvg(el, effects) {
+function shapeEffectSvg(el, effects, groupFill?) {
   if (!effects || (!effects.shadow && !effects.glow)) return null;
   const W = el.width || 100, H = el.height || 100;
-  const geom = effectGeometry(el, W, H);
+  const geom = effectGeometry(el, W, H, groupFill);
 
   // blurRad 是「半径」，与 CSS 模糊半径换算到高斯标准差约为其一半（σ ≈ R / 2）
   const SHADOW_SIGMA_RATIO = 0.5, GLOW_DILATE_RATIO = 0.38, GLOW_SIGMA_RATIO = 0.17;

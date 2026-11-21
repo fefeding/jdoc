@@ -31,7 +31,13 @@ import {
   ANIM_CLASSES,
   ANIM_TYPES,
   ANIM_DIRECTIONS,
-  CHART_TYPES
+  CHART_TYPES,
+  TRANSITION_SPEEDS,
+  snapBox,
+  animDurationMs,
+  base64ToBytes,
+  bytesToBase64,
+  stripDataUrl
 } from '@fefeding/jdoc';
 // SmartArt 文字改写直接来自 ppt-parser（jdoc 的浏览器构建对它是 external，esbuild 会解析到同一份实例）
 import { updateDiagramTexts } from '@fefeding/ppt-parser';
@@ -58,7 +64,7 @@ import {
   disposeDetachedCharts,
   disposeAllCharts
 } from './render';
-import { exportSlidesToPng, base64Of } from './exporter';
+import { exportSlidesToPng } from './exporter';
 import type { ExportedSlide } from './exporter';
 import {
   hasOpenModal,
@@ -198,21 +204,6 @@ function debounce(fn: (...a: any[]) => void, ms: number) {
     t = setTimeout(() => fn(...a), ms);
   };
 }
-function toBytes(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-function toBase64(bytes: Uint8Array): string {
-  let bin = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + chunk)) as any);
-  }
-  return btoa(bin);
-}
-
 // ---------- Layout ----------
 /**
  * Nodes whose text is baked in at build time get an updater registered here, so a late locale
@@ -494,12 +485,8 @@ function patchCurrentAnim(patch: any): void {
   const idx = currentAnimIndex();
   if (idx < 0 || idx >= anims.length) return;
   animEditIndex = idx;
-  const next: any = { ...patch };
-  // 类型/类别/方向变了，旧的 OOXML presetID/presetSubtype 必须失效：导出端会优先用它们，
-  // 与 preset 不一致时 PowerPoint 会忽略该动画或仍播旧效果（一直「从左侧飞入」）。
-  if ('type' in next || 'presetClass' in next) next.presetId = undefined;
-  if ('direction' in next) next.presetSubtype = undefined;
-  runAction(() => actions.updateAnimation(idx, next));
+  // 类型/类别/方向变更时过期 presetID/presetSubtype 的失效由 actions.updateAnimation 统一处理。
+  runAction(() => actions.updateAnimation(idx, patch));
 }
 
 function animLabel(a: any): string {
@@ -840,7 +827,7 @@ async function exportCurrentImage(): Promise<void> {
   if (!out?.length) return;
   post({
     type: 'exportImage',
-    bytes: base64Of(out[0].png),
+    bytes: stripDataUrl(out[0].png),
     suggestedName: `${baseName(state.title)}-${state.current + 1}.png`
   });
 }
@@ -854,7 +841,7 @@ async function exportAllImages(): Promise<void> {
     type: 'exportImages',
     images: out.map((s) => ({
       name: `${baseName(state.title)}-${String(s.index + 1).padStart(2, '0')}.png`,
-      bytes: base64Of(s.png)
+      bytes: stripDataUrl(s.png)
     }))
   });
 }
@@ -866,7 +853,7 @@ async function exportPdf(): Promise<void> {
   if (!out?.length) return;
   post({
     type: 'exportPdf',
-    images: out.map((s) => ({ bytes: base64Of(s.png) })),
+    images: out.map((s) => ({ bytes: stripDataUrl(s.png) })),
     widthPx: doc.slideSize.width,
     heightPx: doc.slideSize.height,
     suggestedName: `${baseName(state.title)}.pdf`
@@ -978,7 +965,7 @@ async function syncBytes(dirty: boolean): Promise<void> {
     }
     state.latest = await serializeDoc();
     state.dirty = true;
-    post({ type: 'sync', bytes: toBase64(state.latest), dirty: true });
+    post({ type: 'sync', bytes: bytesToBase64(state.latest), dirty: true });
     // syncBytes 是防抖后异步执行的，此时 renderAll 早已跑完，必须单独刷新功能区上的保存按钮
     syncChrome();
   } catch (e: any) {
@@ -1641,38 +1628,7 @@ function syncSelClasses() {
   });
 }
 
-/**
- * Smart guides: snap the moving box to the edges/centres of sibling elements and of the slide.
- * Returns the correction to add to the pointer delta, plus the guide lines to draw.
- */
-function snapBox(box: any, others: any[]) {
-  const tol = 6 / (state.zoom || 1);
-  const size = store.doc.slideSize || { width: 1280, height: 720 };
-  const tx = [box.x, box.x + box.width / 2, box.x + box.width];
-  const ty = [box.y, box.y + box.height / 2, box.y + box.height];
-  const candX = [0, size.width / 2, size.width];
-  const candY = [0, size.height / 2, size.height];
-  for (const o of others) {
-    candX.push(o.x, o.x + o.width / 2, o.x + o.width);
-    candY.push(o.y, o.y + o.height / 2, o.y + o.height);
-  }
-  let bestX: any = null;
-  let bestY: any = null;
-  for (const t of tx)
-    for (const c of candX) {
-      const d = c - t;
-      if (Math.abs(d) <= tol && (!bestX || Math.abs(d) < Math.abs(bestX.d))) bestX = { d, pos: c };
-    }
-  for (const t of ty)
-    for (const c of candY) {
-      const d = c - t;
-      if (Math.abs(d) <= tol && (!bestY || Math.abs(d) < Math.abs(bestY.d))) bestY = { d, pos: c };
-    }
-  const guides: any[] = [];
-  if (bestX) guides.push({ type: 'v', pos: bestX.pos });
-  if (bestY) guides.push({ type: 'h', pos: bestY.pos });
-  return { dx: bestX ? bestX.d : 0, dy: bestY ? bestY.d : 0, guides };
-}
+// 智能吸附改由主库 snapBox 提供（@fefeding/jdoc 重导出），此处只负责传入画布尺寸与缩放。
 
 function showGuides(guides: any[]) {
   clearGuides();
@@ -1742,7 +1698,9 @@ function startMove(e: PointerEvent) {
     if (store.snap !== false) {
       const s = snapBox(
         { x: box0.x + dx, y: box0.y + dy, width: box0.width, height: box0.height },
-        others
+        others,
+        store.doc.slideSize || { width: 1280, height: 720 },
+        state.zoom || 1
       );
       dx += s.dx;
       dy += s.dy;
@@ -1879,11 +1837,13 @@ function editDiagramText(id: string) {
     toast(t('insp.diagramHint'));
     return;
   }
+  // 对话框打开期间可能换页，绑定打开时的页码，避免保存时写错页或丢编辑。
+  const slideIndex = store.slideIndex;
   openDiagramTextDialog(texts, {
     save: (next) =>
       runAction(() => {
         store.update((doc: any) => {
-          const elx = findInDoc(doc, id);
+          const elx = actions.findInDoc(doc, id, slideIndex);
           if (!elx) return;
           updateDiagramTexts(elx, next);
         });
@@ -1895,8 +1855,9 @@ function editDiagramText(id: string) {
 function editTable(id: string) {
   const el = store.findElement(id);
   if (!el) return;
+  const slideIndex = store.slideIndex;
   openTableDialog(el, {
-    update: (patch: any) => runAction(() => actions.updateElement(id, patch)),
+    update: (patch: any) => runAction(() => actions.updateElement(id, patch, { slideIndex })),
     resize: (rows: number, cols: number) => runAction(() => actions.resizeTable(el, rows, cols)),
     reopen: () => editTable(id)
   });
@@ -1906,7 +1867,10 @@ function editTable(id: string) {
 function editChart(id: string) {
   const el = store.findElement(id);
   if (!el) return;
-  openChartDialog(el, { update: (patch: any) => runAction(() => actions.updateElement(id, patch)) });
+  const slideIndex = store.slideIndex;
+  openChartDialog(el, {
+    update: (patch: any) => runAction(() => actions.updateElement(id, patch, { slideIndex }))
+  });
 }
 
 /** Turn one text element into a contenteditable body and keep it focused. */
@@ -3500,15 +3464,7 @@ interface EntranceFrames {
   frames: EntranceFrame[];
 }
 
-/**
- * Normalize an animation duration to milliseconds. The editor stores milliseconds (default 500),
- * but animations round-tripped through PPTX come back in seconds (e.g. 0.5), which would otherwise
- * produce an imperceptible 0.5ms animation. Anything below 20 is treated as seconds.
- */
-function animDurationMs(d: any): number {
-  const v = typeof d === 'number' && d > 0 ? d : 500;
-  return Math.round(v < 20 ? v * 1000 : v);
-}
+// 动画时长归一由主库 animDurationMs 提供（@fefeding/jdoc 重导出）。
 
 /** Map an animation record to its keyframes (for the `entr`/`exit`/`emph` classes). */
 function entranceKeyframes(a: any): EntranceFrames {
@@ -3915,8 +3871,8 @@ window.addEventListener('message', async (event: MessageEvent<HostToWebview>) =>
       case 'init': {
         // jdoc 的 init 只携带 bytes（无 originalBytes）；original 以 bytes 兜底，
         // revert 时 host 会重新发送 init 携带原始字节。
-        state.original = toBytes(msg.originalBytes ?? msg.bytes);
-        state.latest = toBytes(msg.bytes);
+        state.original = base64ToBytes(msg.originalBytes ?? msg.bytes);
+        state.latest = base64ToBytes(msg.bytes);
         state.title = msg.title || state.title;
         // 记住当前文档 uri：内容区右键「转换格式」要靠它精确定位目标文件
         currentDocUri = msg.uri || '';
@@ -3933,7 +3889,7 @@ window.addEventListener('message', async (event: MessageEvent<HostToWebview>) =>
         break;
       }
       case 'bytes': {
-        state.latest = toBytes(msg.bytes);
+        state.latest = base64ToBytes(msg.bytes);
         state.dirty = msg.dirty;
         state.version++;
         if (state.mode === 'preview') await renderPreview();
