@@ -62,6 +62,21 @@ describe('pptx 图表 → 共享渲染模型', () => {
         expect(spec.title).toBe('标题');
     });
 
+    it('趋势线从 ppt-parser 1.0.34+ 的 series.trendlines 透传', () => {
+        const trendlines = [
+            { type: 'linear' as const, name: '线性', showEquation: true, forward: 2 },
+            { type: 'poly' as const, order: 3, showRSquared: true }
+        ];
+        const spec = pptxChartToSpec({
+            chartType: 'lineChart',
+            categories: ['A', 'B'],
+            series: [{ name: 's', values: [1, 2], trendlines }]
+        });
+        expect(spec.series?.[0].trendlines).toEqual(trendlines);
+        expect(spec.series?.[0].trendlines?.[0].type).toBe('linear');
+        expect(spec.series?.[0].trendlines?.[1].order).toBe(3);
+    });
+
     it('主题色覆盖到 spec，且能直接渲染出 SVG', () => {
         const spec = pptxChartToSpec(
             { chartType: 'pieChart', categories: ['A'], series: [{ name: 's', values: [1] }] },

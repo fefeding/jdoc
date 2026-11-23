@@ -27,6 +27,22 @@ export type ChartType = 'column' | 'bar' | 'line' | 'area' | 'pie' | 'doughnut' 
 /** 图例位置 */
 export type ChartLegendPos = 'none' | 'l' | 'r' | 't' | 'b';
 
+/** 趋势线类型（与 ppt-parser 的 PptxTrendlineType 对齐） */
+export type ChartTrendlineType = 'linear' | 'exp' | 'log' | 'poly' | 'movingAvg' | 'power';
+
+/** 趋势线（与 ppt-parser 的 PptxTrendline 对齐，供渲染器透传） */
+export interface ChartTrendlineSpec {
+    type?: ChartTrendlineType;
+    name?: string;
+    order?: number;
+    period?: number;
+    forward?: number;
+    backward?: number;
+    showEquation?: boolean;
+    showRSquared?: boolean;
+    intercept?: number;
+}
+
 /** 数据系列 */
 export interface ChartSeriesSpec {
     /** 系列名 */
@@ -39,6 +55,8 @@ export interface ChartSeriesSpec {
     color?: string;
     /** 逐点配色（饼图扇区） */
     pointColors?: string[];
+    /** 趋势线（ppt-parser 1.0.34+ 解析，渲染器按需消费） */
+    trendlines?: ChartTrendlineSpec[];
 }
 
 /** 数据标签开关 */

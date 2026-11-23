@@ -48,7 +48,7 @@
   ],
   "license": "MIT",
   "dependencies": {
-    "@fefeding/ppt-parser": "1.0.33",
+    "@fefeding/ppt-parser": "1.0.35",
     "@pdf-lib/fontkit": "^1.1.1",
     "docx": "^9.12.0",
     "exceljs": "^4.4.0",

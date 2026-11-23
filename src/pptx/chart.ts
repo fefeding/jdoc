@@ -7,13 +7,13 @@
  * @module pptx/chart
  */
 
-import type { ChartSeriesSpec, ChartSpec, ChartType } from '../chart/svg';
+import type { ChartSeriesSpec, ChartSpec, ChartTrendlineSpec, ChartType } from '../chart/svg';
 
 /** PPTX 图表元素（ppt-parser 的 PptxChartElement，字段按需取用） */
 interface PptxChartLike {
     chartType?: string;
     categories?: string[];
-    series?: { name?: string; values?: unknown[]; color?: string; pointColors?: string[] }[];
+    series?: { name?: string; values?: unknown[]; color?: string; pointColors?: string[]; trendlines?: ChartTrendlineSpec[] }[];
     title?: string;
     legend?: boolean;
     legendPosition?: string;
@@ -107,6 +107,7 @@ export function pptxChartToSpec(
         if (xValues) out.xValues = xValues;
         if (s.color) out.color = s.color;
         if (s.pointColors?.length) out.pointColors = s.pointColors;
+        if (s.trendlines?.length) out.trendlines = s.trendlines.map((t) => ({ ...t }));
         return out;
     });
 
