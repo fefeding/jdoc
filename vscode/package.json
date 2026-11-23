@@ -2,7 +2,7 @@
   "name": "jdoc-viewer",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.1.28",
+  "version": "0.1.29",
   "keywords": [
     "docx",
     "xlsx",
