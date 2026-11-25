@@ -4,7 +4,7 @@ const path = require('node:path');
 const { describe, it } = require('node:test');
 const jdoc = require('@fefeding/jdoc');
 
-describe('built package: CommonJS entry point', () => {
+describe('published package: CommonJS entry point', () => {
     it('require() 暴露统一 API', () => {
         for (const name of ['convert', 'detectFormat', 'docxToJson', 'jsonToDocx', 'xlsxToJson', 'pptxToStandard', 'pdfToJson']) {
             assert.equal(typeof jdoc[name], 'function', `缺少 ${name}`);

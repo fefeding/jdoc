@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { convert, docxToJson, jsonToDocx, jsonToPptx, jsonToXlsx, pptxToStandard, xlsxToJson } from '@fefeding/jdoc';
-import { readExample } from './helpers.mjs';
+import { readExample, saveOutput } from './helpers.mjs';
 
 describe('round-trip: 原生解析 -> 生成 -> 解析', () => {
     it('DOCX：块数与正文保持一致', async () => {
@@ -13,6 +13,7 @@ describe('round-trip: 原生解析 -> 生成 -> 解析', () => {
         assert.equal(back.blocks.length, doc.blocks.length);
         assert.ok(back.text.includes('前端编码规范'));
         assert.equal(back.assets?.length ?? 0, doc.assets?.length ?? 0);
+        await saveOutput('规范_docx', regenerated, 'docx', 'roundtrip');
     });
 
     it('XLSX：工作表名、行数与首格文本保持一致', async () => {
@@ -27,6 +28,7 @@ describe('round-trip: 原生解析 -> 生成 -> 解析', () => {
         const firstText = (book) => book.sheets[0].rows[0].cells[0].richText?.[0]?.text ?? '';
         assert.equal(firstText(back), firstText(book));
         assert.ok(firstText(back).includes('2026 年度产品销售明细表'));
+        await saveOutput('销售分析表_副本_xlsx', regenerated, 'xlsx', 'roundtrip');
     });
 
     it('PPTX：页数与首页文本保持一致', async () => {
@@ -37,6 +39,7 @@ describe('round-trip: 原生解析 -> 生成 -> 解析', () => {
 
         assert.equal(back.slides.length, doc.slides.length);
         assert.ok(JSON.stringify(back.slides).includes('企业微信应用介绍'));
+        await saveOutput('企业微信应用介绍_pptx', regenerated, 'pptx', 'roundtrip');
     });
 });
 
@@ -48,6 +51,8 @@ describe('round-trip: convert() 跨格式链路', () => {
 
         assert.match(back, /^# 前端编码规范/m);
         assert.ok(back.includes('本规范以'));
+        await saveOutput('规范_md', docx, 'docx', 'chain');
+        await saveOutput('规范_docx', back, 'md', 'chain');
     });
 
     it('DOCX -> PDF -> MD 生成可解析的 PDF', async () => {
@@ -55,5 +60,7 @@ describe('round-trip: convert() 跨格式链路', () => {
         const md = await convert(pdf, 'md', { from: 'pdf', quality: 'fast' });
 
         assert.ok(md.includes('前端编码规范'));
+        await saveOutput('规范_docx', pdf, 'pdf', 'chain');
+        await saveOutput('规范_pdf', md, 'md', 'chain');
     });
 });

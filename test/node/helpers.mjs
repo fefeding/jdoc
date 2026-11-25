@@ -1,13 +1,29 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { docxToJson, pdfInfo } from '@fefeding/jdoc';
 
 export const EXAMPLES_DIR = fileURLToPath(new URL('../../examples/', import.meta.url));
+export const OUTPUT_DIR = fileURLToPath(new URL('./output/', import.meta.url));
 
 export function readExample(name) {
     return readFile(path.join(EXAMPLES_DIR, name));
+}
+
+/** 把转换结果写到 test/node/output/，返回落盘路径 */
+export async function saveRaw(fileName, output) {
+    await mkdir(OUTPUT_DIR, { recursive: true });
+    const target = path.join(OUTPUT_DIR, fileName);
+    if (typeof output === 'string') await writeFile(target, output, 'utf8');
+    else await writeFile(target, output);
+    return target;
+}
+
+/** 按「源文件_源格式[_备注]_to_目标格式.扩展名」命名产物 */
+export function saveOutput(baseName, output, target, suffix = '') {
+    const name = [baseName, suffix].filter(Boolean).join('_');
+    return saveRaw(`${name}_to_${target}.${target}`, output);
 }
 
 /** HTML 去掉标签与样式后取正文，便于断言转换产物里确实保留了文本 */
