@@ -1,6 +1,8 @@
+import { readFile } from 'node:fs/promises';
 import { describe, it, expect } from 'vitest';
 import { jsonToPptx } from '../src/pptx/index';
 import { pptxDocumentToBlocks, pptxToBlocks } from '../src/convert/pptx';
+import { gradientAt } from '../src/convert/pptx-pdf';
 import { convert } from '../src/convert/index';
 import { markdownToBlocks } from '../src/convert/markdown';
 import type { PptxDocument } from '../src/pptx/index';
@@ -253,4 +255,21 @@ describe('convert: pptx -> md 分页与标题层级', () => {
         expect(h2).toBeTruthy();
         expect(h2.text).toBe('小节标题');
     });
+});
+
+describe('convert: pptx -> html 单停点渐变回归', () => {
+    it('gradientAt 接受单停点数组，不再越界读取 stops[1]', () => {
+        const stop = { color: '#3A76E9', position: 0.56, transparency: 40 };
+        expect(gradientAt([stop], 0.5)).toEqual({ color: '#3a76e9', alpha: 0.6 });
+    });
+
+    it('真实示例「企业微信应用介绍.pptx」可转 HTML 且保留幻灯片与渐变', async () => {
+        const bytes = await readFile(new URL('../examples/企业微信应用介绍.pptx', import.meta.url));
+        const html = (await convert(bytes, 'html', { from: 'pptx' })) as string;
+
+        expect(html).toMatch(/^<!DOCTYPE html>/);
+        expect((html.match(/class="jt-slide"/g) || []).length).toBe(4);
+        expect(html).toContain('企业微信应用介绍');
+        expect(html).toContain('<linearGradient');
+    }, 60000);
 });

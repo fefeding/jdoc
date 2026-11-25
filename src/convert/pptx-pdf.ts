@@ -204,7 +204,9 @@ export function gradientAt(stops: GradientStop[], t: number): { color: string; a
     const clamped = Math.max(0, Math.min(1, t));
     let lo = stops[0];
     let hi = stops[stops.length - 1];
-    for (let i = 0; i < stops.length - i; i++) {
+    // 区间遍历上界必须是 length - 1：单停点数组（HTML 渐变逐点转 SVG stop 时传 [s]）
+    // 若用 i < length - i 之类的条件会误入循环、读 stops[1].position 而抛 TypeError。
+    for (let i = 0; i < stops.length - 1; i++) {
         const a = stops[i];
         const b = stops[i + 1];
         if (clamped >= a.position && clamped <= b.position) {
