@@ -4,7 +4,7 @@ import { b64ToBytes, escapeHtml, resolvePdfResourceOptions, resolvePdfWorkerSrc 
 import { baseCss } from './style';
 import { CHROME_CSS, createStatusBar } from './chrome';
 import { createZoom, createZoomCluster } from './zoom';
-import { createConvertChip, convertMenuEntry, copySelection, hasTextSelection, installContextMenu, notifyConvertAck, setConvertStatusSink, setCurrentDocUri, setHostPostMessage } from './chrome';
+import { createConvertChip, convertMenuEntry, copySelection, hasTextSelection, installContextMenu, notifyConvertAck, notifyConvertStatus, setConvertStatusSink, setCurrentDocUri, setHostPostMessage } from './chrome';
 import { createPdfViewer, PDF_CSS, type PdfViewer } from './pdf-viewer';
 import { highlightCodeBlocks, markdownCodeCss } from './markdown-code';
 import type { DocFormat, EditorMode, HostToWebview } from '../protocol';
@@ -319,6 +319,9 @@ window.addEventListener('message', (e) => {
         case 'convertAck':
             // 宿主已收到转换请求、选择框即将弹出
             notifyConvertAck();
+            break;
+        case 'convertStatus':
+            notifyConvertStatus(msg.kind, msg.message);
             break;
     }
 });

@@ -28,22 +28,39 @@ const PDF_WORKER_URL = pathToFileURL(path.join(__dirname, 'pdf.worker.mjs')).hre
 const PDF_EMBEDDED_WORKER = path.join(__dirname, '..', 'media', 'pdf.worker.min.mjs');
 
 /**
- * 给可能挂起的异步操作加超时。
+ * 给可能永久 pending 的异步操作加超时（并支持取消）。
  *
  * pdfjs 在 worker 加载失败（文件缺失 / 路径失效 / 宿主 CSP）时不会 reject，
- * 而是永远 pending——表现就是转换卡在「正在请求转换…」/「Converting document…」
- * 且无任何报错。这里统一兜一个超时，把静默挂起变成明确错误。
+ * 表现就是转换一直转圈且无任何报错。超时只用于「PDF 源解析」这一段：生成端
+ * （大表格 / 长文本转 PDF）本来就慢，不能用固定 30s 把正常转换判成失败。
  */
-function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
-    return Promise.race([
-        p,
-        new Promise<T>((_, reject) =>
-            setTimeout(
-                () => reject(new Error(`${label} 超时（${Math.round(ms / 1000)}s），可能是 PDF worker 未能加载`)),
-                ms
-            )
-        )
-    ]);
+function withTimeout<T>(p: Promise<T>, ms: number, label: string, signal?: AbortSignal): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(signal?.reason ?? new Error(loc('extension.convertCanceled', 'Conversion canceled')));
+        };
+        const timer = setTimeout(
+            () => reject(new Error(loc('extension.convertTimedOut', '{0} timed out after {1}s', label, String(Math.round(ms / 1000))))),
+            ms
+        );
+        if (signal) {
+            if (signal.aborted) onAbort();
+            else signal.addEventListener('abort', onAbort, { once: true });
+        }
+        p.then(
+            (value) => {
+                clearTimeout(timer);
+                signal?.removeEventListener('abort', onAbort);
+                resolve(value);
+            },
+            (err) => {
+                clearTimeout(timer);
+                signal?.removeEventListener('abort', onAbort);
+                reject(err);
+            }
+        );
+    });
 }
 
 /** 各目标格式对应的展示名 / 扩展名 / 保存过滤器 */
@@ -103,6 +120,9 @@ class JdocEditorProvider implements vscode.CustomEditorProvider<JdocDocument> {
 
     /** Resolver for a pending "serialize now, before saving" handshake. */
     private _pendingFlush: (() => void) | null = null;
+
+    /** 发起转换的 webview 面板：转换结束后回传状态，清掉中间态文案。 */
+    private _convertStatusSink: ((msg: HostToWebview) => void) | undefined;
 
     /**
      * 已打开的文档（key 为 uri.toString()）。用于编辑器标题栏的「切换文档」命令：
@@ -254,8 +274,14 @@ class JdocEditorProvider implements vscode.CustomEditorProvider<JdocDocument> {
                         console.log(`[jdoc] convert 请求到达，uri=${finalTarget?.toString() ?? '(none)'}`);
                         // 先回执：让 webview 知道消息已送达、选择框即将弹出。
                         send({ type: 'convertAck' });
+                        // 记住发起请求的面板：转换完成后由 convertUri 回传结果状态。
+                        this._convertStatusSink = send;
                         // 走命令路径，与 TAB 右键 / 资源管理器右键完全一致。
-                        await vscode.commands.executeCommand('jdoc.convert', finalTarget);
+                        try {
+                            await vscode.commands.executeCommand('jdoc.convert', finalTarget);
+                        } finally {
+                            this._convertStatusSink = undefined;
+                        }
                         break;
                     }
                     case 'error':
@@ -496,7 +522,10 @@ class JdocEditorProvider implements vscode.CustomEditorProvider<JdocDocument> {
             placeHolder: loc('extension.convertTo', 'Convert "{0}" to which format?', sourceName),
             title: loc('extension.convertTitle', 'jdoc: Convert Document Format')
         });
-        if (!picked) return;
+        if (!picked) {
+            this.reportConvertStatus('cancel');
+            return;
+        }
 
         if (picked.target === IMAGE_TARGET) {
             await this.exportImages(target, from, sourceName);
@@ -505,16 +534,40 @@ class JdocEditorProvider implements vscode.CustomEditorProvider<JdocDocument> {
 
         const to = picked.target as ConvertTarget;
         const meta = TARGET_META[to];
+        const controller = new AbortController();
+        let lastPercent = 0;
         await vscode.window.withProgress(
-            { location: vscode.ProgressLocation.Notification, title: loc('extension.converting', 'Converting document…') },
-            async () => {
+            {
+                location: vscode.ProgressLocation.Notification,
+                title: loc('extension.converting', 'Converting document…'),
+                cancellable: true
+            },
+            async (progress, token) => {
+                token.onCancellationRequested(() => controller.abort());
                 try {
                     const data = await vscode.workspace.fs.readFile(target);
-                    const result = await withTimeout(
-                        convert(data, to, { from, workerSrc: PDF_WORKER_URL, embeddedWorkerPath: PDF_EMBEDDED_WORKER }),
-                        30000,
-                        loc('extension.converting', 'Converting document…')
-                    );
+                    const conversion = convert(data, to, {
+                        from,
+                        workerSrc: PDF_WORKER_URL,
+                        embeddedWorkerPath: PDF_EMBEDDED_WORKER,
+                        signal: controller.signal,
+                        onProgress: (p) => {
+                            // 增量上报：阶段说明 + 粗粒度百分比，慢文档不再只有一个转圈
+                            const percent = p.percent ?? lastPercent;
+                            const increment = Math.max(0, percent - lastPercent);
+                            lastPercent = percent;
+                            progress.report({
+                                message: percent ? `${p.message}（${percent}%）` : p.message,
+                                increment
+                            });
+                        }
+                    });
+                    // 只有 PDF 源解析需要超时兜底（worker 加载失败会永久 pending）；
+                    // 生成端的大表格可能合法地跑几十秒，交给进度条与取消按钮处理。
+                    const result =
+                        from === 'pdf'
+                            ? await withTimeout(conversion, 300000, loc('extension.converting', 'Converting document…'), controller.signal)
+                            : await conversion;
                     const base = sourceName.replace(/\.[^.]+$/, '');
                     const dir = target.path.replace(/[^/]+$/, '');
                     const outUri = await vscode.window.showSaveDialog({
@@ -522,17 +575,33 @@ class JdocEditorProvider implements vscode.CustomEditorProvider<JdocDocument> {
                         saveLabel: loc('extension.saveResult', 'Save converted file'),
                         filters: meta.filter
                     });
-                    if (!outUri) return;
+                    if (!outUri) {
+                        this.reportConvertStatus('cancel');
+                        return;
+                    }
                     const bytes = typeof result === 'string' ? new TextEncoder().encode(result) : result;
                     await vscode.workspace.fs.writeFile(outUri, bytes);
                     vscode.window.showInformationMessage(
                         loc('extension.converted', 'Converted and saved: {0}', outUri.fsPath)
                     );
+                    this.reportConvertStatus('done');
                 } catch (err: any) {
-                    vscode.window.showErrorMessage(loc('extension.convertFailed', 'Conversion failed: {0}', String(err?.message || err)));
+                    if (err?.name === 'AbortError' || controller.signal.aborted) {
+                        vscode.window.showInformationMessage(loc('extension.convertCanceled', 'Conversion canceled'));
+                        this.reportConvertStatus('cancel');
+                        return;
+                    }
+                    const message = String(err?.message || err);
+                    vscode.window.showErrorMessage(loc('extension.convertFailed', 'Conversion failed: {0}', message));
+                    this.reportConvertStatus('error', message);
                 }
             }
         );
+    }
+
+    /** 把转换结果状态回传给发起请求的 webview（清掉「请选择目标格式」中间态）。 */
+    private reportConvertStatus(kind: 'done' | 'error' | 'cancel', message?: string): void {
+        this._convertStatusSink?.({ type: 'convertStatus', kind, message });
     }
 
     /**
@@ -620,12 +689,15 @@ class JdocEditorProvider implements vscode.CustomEditorProvider<JdocDocument> {
         const folder = picked?.[0];
         if (!folder) return;
 
+        const controller = new AbortController();
         await vscode.window.withProgress(
             {
                 location: vscode.ProgressLocation.Notification,
-                title: loc('extension.exportingImages', 'Exporting images…')
+                title: loc('extension.exportingImages', 'Exporting images…'),
+                cancellable: true
             },
-            async () => {
+            async (progress, token) => {
+                token.onCancellationRequested(() => controller.abort());
                 try {
                     const data = await vscode.workspace.fs.readFile(target);
                     // PDF 源直接栅格化原始文件：经「解析成 blocks 再重建 PDF」的链路是有损的
@@ -635,11 +707,13 @@ class JdocEditorProvider implements vscode.CustomEditorProvider<JdocDocument> {
                     const pdf =
                         from === 'pdf'
                             ? data
-                            : ((await withTimeout(
-                                  convert(data, 'pdf', { from, workerSrc: PDF_WORKER_URL, embeddedWorkerPath: PDF_EMBEDDED_WORKER }),
-                                  30000,
-                                  loc('extension.converting', 'Converting document…')
-                              )) as Uint8Array);
+                            : ((await convert(data, 'pdf', {
+                                  from,
+                                  workerSrc: PDF_WORKER_URL,
+                                  embeddedWorkerPath: PDF_EMBEDDED_WORKER,
+                                  signal: controller.signal,
+                                  onProgress: (p) => progress.report({ message: p.message })
+                              })) as Uint8Array);
                     const base = sourceName.replace(/\.[^.]+$/, '') || 'page';
                     // scale=2 约 144dpi，A4 输出约 1191x1684，清晰度足够印刷预览
                     const written = await this.rasterizePdf(pdf, 2, async (index, png) => {
@@ -652,6 +726,10 @@ class JdocEditorProvider implements vscode.CustomEditorProvider<JdocDocument> {
                         `${loc('extension.imagesExported', 'Exported {0} images', String(written))} → ${folder.fsPath}`
                     );
                 } catch (err: any) {
+                    if (err?.name === 'AbortError' || controller.signal.aborted) {
+                        vscode.window.showInformationMessage(loc('extension.convertCanceled', 'Conversion canceled'));
+                        return;
+                    }
                     vscode.window.showErrorMessage(
                         loc('extension.convertFailed', 'Conversion failed: {0}', String(err?.message || err))
                     );

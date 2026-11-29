@@ -63,4 +63,6 @@ export type HostToWebview =
   | { type: 'flush' }
   | { type: 'info'; message: string; kind?: 'info' | 'warn' | 'error' }
   /** 宿主已收到转换请求、选择框即将弹出（让 webview 给出明确反馈）。 */
-  | { type: 'convertAck' };
+  | { type: 'convertAck' }
+  /** 转换结束/失败/取消，用于清掉「请选择目标格式」的临时提示 */
+  | { type: 'convertStatus'; kind: 'done' | 'error' | 'cancel'; message?: string };

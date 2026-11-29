@@ -565,4 +565,8 @@ export interface PdfGenerateOptions {
     compress?: boolean;
     /** 中文/自定义字体，与文档级 fonts 合并 */
     fonts?: PdfFontSet;
+    /** 排版进度：每完成一个元素回调一次（单元素的大表格由内部逐行拆分回报） */
+    onProgress?: (info: { stage: 'layout' | 'save'; completed: number; total: number; message?: string }) => void;
+    /** 取消信号：逐元素/逐行检查，取消时抛出 AbortError */
+    signal?: AbortSignal;
 }

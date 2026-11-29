@@ -24,6 +24,8 @@
   "extension.saveResult": "Save converted file",
   "extension.converted": "Converted and saved: {0}",
   "extension.convertFailed": "Conversion failed: {0}",
+  "extension.convertCanceled": "Conversion canceled",
+  "extension.convertTimedOut": "{0} timed out after {1}s",
   "extension.rasterizing": "Exporting images…",
   "extension.rasterizeCanceled": "Image export canceled",
   "extension.pickImageFolder": "Select image output folder",

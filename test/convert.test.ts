@@ -299,3 +299,21 @@ describe('convert: PDF 生成与解析', () => {
         expect(result.blocks.some((b) => /中文内容测试生成 PDF/.test((b as { text?: string }).text || ''))).toBe(true);
     });
 });
+
+describe('convert: 进度与取消', () => {
+    it('上报阶段进度，并可在排版阶段取消', async () => {
+        const ac = new AbortController();
+        const stages: string[] = [];
+        const promise = convert('# Title\n\nhello world', 'pdf', {
+            from: 'md',
+            signal: ac.signal,
+            onProgress: (p) => {
+                stages.push(p.stage);
+                if (p.stage === 'layout') ac.abort();
+            }
+        });
+        await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+        expect(stages).toContain('parse');
+        expect(stages).toContain('layout');
+    });
+});

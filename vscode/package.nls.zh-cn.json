@@ -24,6 +24,8 @@
   "extension.saveResult": "保存转换后的文件",
   "extension.converted": "已转换并保存：{0}",
   "extension.convertFailed": "转换失败：{0}",
+  "extension.convertCanceled": "转换已取消",
+  "extension.convertTimedOut": "{0} 超时（{1}s）",
   "extension.rasterizing": "正在导出图片…",
   "extension.rasterizeCanceled": "导出图片已取消",
   "extension.pickImageFolder": "选择图片输出目录",

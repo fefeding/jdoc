@@ -227,8 +227,88 @@ function hasCjk(text: string): boolean {
     return /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/.test(text);
 }
 
+/**
+ * 文本宽度测量缓存。
+ *
+ * 直接对每个「不断变长的候选整行」调用 `font.widthOfTextAtSize` 会触发 pdf-lib/fontkit
+ * 重新 layout 整串文本：单元格里有几十万字符时是 O(n²)，实测 4MB 的 xlsx 转 PDF
+ * 要 66 秒。这里改为逐字累加：单字宽度与相邻两字的字距增量都按 (字体, 字号, 字符)
+ * 缓存，测整串也只需查表相加，把排版从 O(n²) 降到 O(n)。
+ *
+ * 字距增量 `width(a+b) - width(a) - width(b)` 保留了 pdf-lib 标准字体的 kerning 与
+ * 自定义字体的连字（如 fi）宽度；非 ASCII 相邻字不做该计算，避免 CJK 上万种组合
+ * 撑爆缓存（CJK 本身没有 kerning）。
+ */
+export class TextMeasurer {
+    private buckets = new WeakMap<PDFFont, Map<number, { chars: Map<string, number>; pairs: Map<string, number> }>>();
+
+    private bucket(font: PDFFont, size: number) {
+        let bySize = this.buckets.get(font);
+        if (!bySize) {
+            bySize = new Map();
+            this.buckets.set(font, bySize);
+        }
+        let b = bySize.get(size);
+        if (!b) {
+            b = { chars: new Map(), pairs: new Map() };
+            bySize.set(size, b);
+        }
+        return b;
+    }
+
+    /** 单字宽度（缺字形时与旧逻辑一致按 0.5em 估算） */
+    charWidth(font: PDFFont, size: number, ch: string): number {
+        const { chars } = this.bucket(font, size);
+        const cached = chars.get(ch);
+        if (cached !== undefined) return cached;
+        let width: number;
+        try {
+            width = font.widthOfTextAtSize(ch, size);
+        } catch {
+            width = size * 0.5;
+        }
+        chars.set(ch, width);
+        return width;
+    }
+
+    /** 相邻两字的字距/连字增量；非 ASCII 或测量失败时按 0 处理 */
+    pairExtra(font: PDFFont, size: number, prev: string, ch: string): number {
+        if (!/^[\x20-\x7E]$/.test(prev) || !/^[\x20-\x7E]$/.test(ch)) return 0;
+        const { pairs } = this.bucket(font, size);
+        const key = prev + '\u0000' + ch;
+        const cached = pairs.get(key);
+        if (cached !== undefined) return cached;
+        let extra = 0;
+        try {
+            const combined = font.widthOfTextAtSize(prev + ch, size);
+            extra = combined - this.charWidth(font, size, prev) - this.charWidth(font, size, ch);
+        } catch {
+            // 缺字形时单字降级为 0.5em，差值无意义，按 0 处理
+        }
+        pairs.set(key, extra);
+        return extra;
+    }
+
+    /** 用缓存逐字累加整串宽度 */
+    widthOf(font: PDFFont, size: number, text: string): number {
+        let width = 0;
+        let prev = '';
+        for (const ch of text) {
+            width += this.charWidth(font, size, ch) + (prev ? this.pairExtra(font, size, prev, ch) : 0);
+            prev = ch;
+        }
+        return width;
+    }
+}
+
 /** 文本按宽度换行（中文按字断行，西文优先按空格断行） */
-export function wrapText(text: string, font: PDFFont, size: number, maxWidth: number): string[] {
+export function wrapText(
+    text: string,
+    font: PDFFont,
+    size: number,
+    maxWidth: number,
+    measurer: TextMeasurer = new TextMeasurer()
+): string[] {
     if (!text) return [];
     if (!maxWidth || maxWidth <= 0) return text.split('\n');
 
@@ -240,18 +320,15 @@ export function wrapText(text: string, font: PDFFont, size: number, maxWidth: nu
         }
 
         let line = '';
-        for (const char of Array.from(paragraph)) {
-            const candidate = line + char;
-            let width: number;
-            try {
-                width = font.widthOfTextAtSize(candidate, size);
-            } catch {
-                // 标准字体遇到缺字形会抛错，降级为「放得下就继续」
-                width = candidate.length * size * 0.5;
-            }
-
-            if (width <= maxWidth || !line) {
-                line = candidate;
+        let lineWidth = 0;
+        let prev = '';
+        for (const char of paragraph) {
+            const cw = measurer.charWidth(font, size, char);
+            const extra = prev ? measurer.pairExtra(font, size, prev, char) : 0;
+            if (lineWidth + extra + cw <= maxWidth || !line) {
+                line += char;
+                lineWidth += extra + cw;
+                prev = char;
                 continue;
             }
 
@@ -264,6 +341,8 @@ export function wrapText(text: string, font: PDFFont, size: number, maxWidth: nu
                 lines.push(line);
                 line = char;
             }
+            lineWidth = measurer.widthOf(font, size, line);
+            prev = char;
         }
         if (line) lines.push(line);
     }
@@ -319,6 +398,12 @@ interface FlowState {
 interface DrawContext {
     doc: PDFDocument;
     fonts: FontBundle;
+    /** 跨元素复用的文本宽度缓存（长文本排版的关键优化） */
+    measurer: TextMeasurer;
+    /** 取消信号，逐元素/逐行检查 */
+    signal?: AbortSignal;
+    /** 表格逐行进度回报 */
+    rowProgress?: (done: number, total: number) => void;
     /** 可用资源表：用于解析图片元素的 { assetId } 引用 */
     assets: AssetTable;
     page: ReturnType<PDFDocument['addPage']>;
@@ -395,7 +480,7 @@ function drawTextElement(
 
     const lineHeight = (element.lineHeight ?? 1.35) * size;
     const width = element.width ?? ctx.contentWidth;
-    const lines = wrapText(element.text ?? '', font, size, width);
+    const lines = wrapText(element.text ?? '', font, size, width, ctx.measurer);
 
     const startTop = topCursor(ctx, element.y ?? 0);
     let y = startTop;
@@ -405,14 +490,10 @@ function drawTextElement(
 
     let localY = y;
     for (const line of lines) {
+        ctx.signal?.throwIfAborted();
         let x = ctx.originX + (element.x ?? 0);
         if (element.align === 'center' || element.align === 'right') {
-            let lineWidth: number;
-            try {
-                lineWidth = font.widthOfTextAtSize(line, size);
-            } catch {
-                lineWidth = line.length * size * 0.5;
-            }
+            const lineWidth = ctx.measurer.widthOf(font, size, line);
             const offset = width - lineWidth;
             x += element.align === 'center' ? offset / 2 : Math.max(0, offset);
         }
@@ -446,13 +527,9 @@ function fontForRun(ctx: DrawContext, run: PdfRun, size: number): PDFFont {
     return bold && italic ? ctx.fonts.boldItalic : bold ? ctx.fonts.bold : italic ? ctx.fonts.italic : ctx.fonts.normal;
 }
 
-/** 测一段 run 文本在给定字号下的像素宽度（含字体回退容错） */
+/** 测一段 run 文本在给定字号下的像素宽度（缓存逐字宽度，含字体回退容错） */
 function measureRun(ctx: DrawContext, run: PdfRun, text: string, size: number): number {
-    try {
-        return fontForRun(ctx, run, size).widthOfTextAtSize(text, size);
-    } catch {
-        return text.length * size * 0.5;
-    }
+    return ctx.measurer.widthOf(fontForRun(ctx, run, size), size, text);
 }
 
 /**
@@ -679,6 +756,7 @@ function drawRunsElement(ctx: DrawContext, element: PdfRunsElement): number {
     }
 
     for (let i = 0; i < lines.length; i++) {
+        ctx.signal?.throwIfAborted();
         const l = lines[i];
         // 行高按该行实际字号计算（run 自带字号时不能用元素默认字号，
         // 否则大字号折行后的行距会过小、行与行叠在一起）
@@ -846,7 +924,13 @@ function drawTableElement(ctx: DrawContext, element: PdfTableElement): number {
     for (const p of placements) {
         const isHeader = hasHeader && p.row === 0;
         const font = isHeader ? ctx.fonts.bold : ctx.fonts.normal;
-        const lines = wrapText(p.cell.text ?? '', font, fontSize, Math.max(8, cellWidth(p.cell, p.col) - padding * 2));
+        const lines = wrapText(
+            p.cell.text ?? '',
+            font,
+            fontSize,
+            Math.max(8, cellWidth(p.cell, p.col) - padding * 2),
+            ctx.measurer
+        );
         cellLines.set(p, lines);
         if (p.cell.rowspan <= 1) {
             rowHeights[p.row] = Math.max(rowHeights[p.row], lines.length * lineH + padding * 2);
@@ -897,12 +981,7 @@ function drawTableElement(ctx: DrawContext, element: PdfTableElement): number {
             if (c.verticalAlign === 'top') offsetY = topY + padding / 2;
             else if (c.verticalAlign === 'bottom') offsetY = topY + h - textBlock - padding / 2;
             lines.forEach((text, li) => {
-                let textWidth: number;
-                try {
-                    textWidth = font.widthOfTextAtSize(text, fontSize);
-                } catch {
-                    textWidth = text.length * fontSize * 0.5;
-                }
+                const textWidth = ctx.measurer.widthOf(font, fontSize, text);
                 const drawX = x + Math.max(padding, (w - textWidth) / 2);
                 page.drawText(text, {
                     x: drawX,
@@ -917,6 +996,8 @@ function drawTableElement(ctx: DrawContext, element: PdfTableElement): number {
 
     let localY = startTop;
     rows.forEach((_, rowIndex) => {
+        ctx.signal?.throwIfAborted();
+        ctx.rowProgress?.(rowIndex + 1, rows.length);
         const isHeader = hasHeader && rowIndex === 0;
         const rowHeight = heightOf(rowIndex);
 
@@ -1417,6 +1498,15 @@ export async function generatePdf(
 
         const defaultSize = spec.defaultSize ?? 12;
         const defaultColor = parseColor(spec.defaultColor, rgb(0.12, 0.12, 0.12));
+        const measurer = new TextMeasurer();
+        const progressTotal = Math.max(1, collectElements(spec).length);
+        let progressDone = 0;
+        const reportProgress = (message: string, done = progressDone) => {
+            options.signal?.throwIfAborted();
+            options.onProgress?.({ stage: 'layout', completed: done, total: progressTotal, message });
+        };
+        const rowProgress = (done: number, total: number) =>
+            reportProgress('正在排版大表格…', progressDone + done / Math.max(1, total));
 
         // 元数据
         if (spec.metadata) {
@@ -1444,6 +1534,7 @@ export async function generatePdf(
             const ctx: DrawContext = {
                 doc,
                 fonts,
+                measurer,
                 assets,
                 page,
                 pageHeight,
@@ -1456,6 +1547,7 @@ export async function generatePdf(
 
             let cursorY = 0;
             for (const element of elements) {
+                options.signal?.throwIfAborted();
                 if (element.type === 'pageBreak') {
                     cursorY = Number.POSITIVE_INFINITY;
                     break;
@@ -1464,10 +1556,12 @@ export async function generatePdf(
                 // 依赖此语义），不参与流式光标推进；未带 y 的元素保持流式排版。
                 const absolute = (element as { y?: number }).y !== undefined;
                 const used = await drawElement(
-                    { ...ctx, originY: absolute ? margin.top : margin.top + cursorY },
+                    { ...ctx, originY: absolute ? margin.top : margin.top + cursorY, signal: options.signal, rowProgress },
                     element
                 );
                 if (!absolute) cursorY += used;
+                progressDone += 1;
+                reportProgress('正在排版 PDF…');
             }
         };
 
@@ -1487,6 +1581,7 @@ export async function generatePdf(
             let ctx: DrawContext = {
                 doc,
                 fonts,
+                measurer,
                 assets,
                 page,
                 pageHeight,
@@ -1520,9 +1615,12 @@ export async function generatePdf(
             // 段间距：Word 规则为「前段 spacingAfter + 本段 spacingBefore」相加
             let prevAfter = 0;
             for (const element of elements) {
+                options.signal?.throwIfAborted();
                 if (element.type === 'pageBreak') {
                     newPage();
                     prevAfter = 0;
+                    progressDone += 1;
+                    reportProgress('正在排版 PDF…');
                     continue;
                 }
 
@@ -1534,14 +1632,24 @@ export async function generatePdf(
                 }
 
                 spec.onElementLayout?.(element, pageNumber);
-                await drawElement({ ...ctx, flow }, element);
+                await drawElement({ ...ctx, flow, signal: options.signal, rowProgress }, element);
                 prevAfter = after;
+                progressDone += 1;
+                reportProgress('正在排版 PDF…');
             }
         }
 
+        options.onProgress?.({
+            stage: 'save',
+            completed: progressTotal,
+            total: progressTotal,
+            message: '正在写入 PDF…'
+        });
         const bytes = await doc.save({ useObjectStreams: options.compress !== false });
         return bytes;
     } catch (error) {
+        // 取消不是生成失败：保留 AbortError 原样，宿主据此区分「用户取消」与「出错」
+        if (error instanceof Error && error.name === 'AbortError') throw error;
         throw wrapError('pdf', '生成', error);
     }
 }

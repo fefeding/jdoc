@@ -15,6 +15,9 @@ const en = {
   'chrome.convertMenu': 'Convert Format…',
   'chrome.convertAck': 'Please choose a target format from the list',
   'chrome.convertRequesting': 'Requesting conversion…',
+  'chrome.convertDone': 'Conversion completed',
+  'chrome.convertCanceled': 'Conversion canceled',
+  'chrome.convertFailed': 'Conversion failed',
 
   // ---------- 缩放簇（状态栏） ----------
   'zoom.out': 'Zoom out',
@@ -54,6 +57,9 @@ const zhCN: Record<Key, string> = {
   'chrome.convertMenu': '转换格式…',
   'chrome.convertAck': '请在弹出的列表中选择目标格式',
   'chrome.convertRequesting': '正在请求转换…',
+  'chrome.convertDone': '转换完成',
+  'chrome.convertCanceled': '转换已取消',
+  'chrome.convertFailed': '转换失败',
 
   'zoom.out': '缩小',
   'zoom.fit': '适应',

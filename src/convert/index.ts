@@ -43,6 +43,18 @@ export type { PptxToBlocksOptions, PptxToBlocksResult } from './pptx';
 /** 可转换的目标格式 */
 export type ConvertTarget = 'docx' | 'pdf' | 'md' | 'html';
 
+/** 转换阶段 */
+export type ConvertStage = 'parse' | 'layout' | 'save' | 'done';
+
+/** 转换进度（慢文档给宿主/UI 展示用；回调均在宿主事件循环内同步触发） */
+export interface ConvertProgress {
+    stage: ConvertStage;
+    /** 面向用户的阶段说明，如「正在排版表格…」 */
+    message: string;
+    /** 粗略百分比 0-100；不确定时省略 */
+    percent?: number;
+}
+
 /** convert 选项 */
 export interface ConvertOptions {
     /** 源格式（缺省自动识别；文本类 Html 需显式指定 'html'） */
@@ -68,6 +80,10 @@ export interface ConvertOptions {
     standardFontDataUrl?: string;
     wasmUrl?: string;
     embeddedWorkerPath?: string;
+    /** 进度回调：解析/排版/保存各阶段至少回调一次，PDF 排版按元素逐条回调 */
+    onProgress?: (progress: ConvertProgress) => void;
+    /** 取消信号：在阶段边界与 PDF 逐元素/逐行排版处检查，取消后抛 AbortError */
+    signal?: AbortSignal;
 }
 
 /** 把字节解码为 UTF-8 文本 */
@@ -155,15 +171,25 @@ export async function convert(
         }
     }
 
+    const report = (stage: ConvertStage, message: string, percent?: number) => {
+        options.signal?.throwIfAborted();
+        options.onProgress?.({ stage, message, percent });
+    };
+    const finish = <T>(value: T): T => {
+        report('done', '转换完成', 100);
+        return value;
+    };
+    report('parse', `正在解析 ${from} 文档…`, 5);
+
     // ---- 源 -> blocks ----
     // PPTX -> PDF / HTML 例外：幻灯片是「固定画布 + 绝对定位元素」，走幻灯片版式直排
     // （每页 = 一张幻灯片）。经 blocks 中转的流式排版会把 16:9 幻灯片重排成 A4
     // 竖版：绝对定位的文本框互相叠压、大图溢出成多页、页尾大面积留白。
     if (from === 'pptx' && target === 'pdf') {
-        return pptxToPdf(bytes, { fonts: options.fonts, autoFont: options.autoFont });
+        return finish(await pptxToPdf(bytes, { fonts: options.fonts, autoFont: options.autoFont }));
     }
     if (from === 'pptx' && target === 'html') {
-        return pptxToSlideHtml(bytes, { title: options.title });
+        return finish(await pptxToSlideHtml(bytes, { title: options.title }));
     }
 
     let blocks: DocxBlock[] = [];
@@ -217,17 +243,25 @@ export async function convert(
     }
 
     // ---- blocks -> 目标 ----
+    report('layout', `正在生成 ${target.toUpperCase()} 文档…`, 30);
     const pool = mergeAssets(options.assets, assets);
     if (target === 'docx') {
-        return jsonToDocx({ metadata, blocks, assets: Array.isArray(pool) ? pool : (pool ? Object.values(pool) : undefined) });
+        return finish(
+            jsonToDocx({ metadata, blocks, assets: Array.isArray(pool) ? pool : (pool ? Object.values(pool) : undefined) })
+        );
     }
     if (target === 'pdf') {
-        return blocksToPdf({ metadata, blocks }, { assets: pool, fonts: options.fonts, autoFont: options.autoFont });
+        return finish(
+            await blocksToPdf(
+                { metadata, blocks },
+                { assets: pool, fonts: options.fonts, autoFont: options.autoFont, onProgress: options.onProgress, signal: options.signal }
+            )
+        );
     }
     if (target === 'md') {
         // PPTX 的图片宽高是幻灯片画布坐标，写进 md 的 title 只是噪音；
         // 其它来源的宽高是显示尺寸，保留（md -> blocks -> md 往返要还原）
-        return blocksToMarkdown({ blocks }, { assets: pool, imageSizes: from !== 'pptx' });
+        return finish(blocksToMarkdown({ blocks }, { assets: pool, imageSizes: from !== 'pptx' }));
     }
     if (target === 'html') {
         // assets 必须带上：图片块只存 assetId，缺资源表会解析不出 data URL 而整块丢弃
@@ -236,7 +270,7 @@ export async function convert(
             { metadata, blocks, section, assets: Array.isArray(pool) ? pool : (pool ? Object.values(pool) : undefined) },
             { includeStyle: true }
         );
-        return wrapStandaloneHtml(fragment, (metadata as { title?: string } | undefined)?.title);
+        return finish(wrapStandaloneHtml(fragment, (metadata as { title?: string } | undefined)?.title));
     }
     throw new TypeError(`不支持的目标格式：${target}`);
 }

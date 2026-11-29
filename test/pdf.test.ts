@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { jsonToPdf, pdfInfo, pdfToJson, pdfToText } from '../src/pdf/index';
+import { wrapText } from '../src/pdf/generate';
 import type { PdfDocumentSpec } from '../src/pdf/types';
 
 const sample: PdfDocumentSpec = {
@@ -132,4 +134,17 @@ describe('pdf：解析（PDF -> JSON）', () => {
     it('非 PDF 数据抛出明确错误', async () => {
         await expect(pdfToJson(new TextEncoder().encode('NOT A PDF FILE'))).rejects.toThrow(/PDF/);
     });
+});
+
+describe('pdf：长文本换行', () => {
+    it('大段文本按宽度换行，耗时不随长度平方增长', async () => {
+        const doc = await PDFDocument.create();
+        const font = await doc.embedFont(StandardFonts.Helvetica);
+        const text = 'abcdefghij '.repeat(12000); // 120KB 单段
+        const start = Date.now();
+        const lines = wrapText(text, font, 10, 200);
+        expect(lines.length).toBeGreaterThan(100);
+        // 缓存逐字宽度后 120KB 应在 2s 内完成（旧的逐字整行测量远超此值）
+        expect(Date.now() - start).toBeLessThan(2000);
+    }, 15000);
 });

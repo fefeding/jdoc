@@ -182,6 +182,13 @@ export function notifyConvertAck(): void {
     convertStatusSink?.(t('chrome.convertAck'));
 }
 
+/** 转换结束：把状态栏从「请选择目标格式」中间态切到最终结果 */
+export function notifyConvertStatus(kind: 'done' | 'error' | 'cancel', message?: string): void {
+    const base =
+        kind === 'done' ? t('chrome.convertDone') : kind === 'cancel' ? t('chrome.convertCanceled') : t('chrome.convertFailed');
+    convertStatusSink?.(message && kind === 'error' ? `${base}：${message}` : base);
+}
+
 /** 向宿主请求转换当前文档 */
 export function postConvert(): void {
     convertStatusSink?.(t('chrome.convertRequesting'));

@@ -24,6 +24,7 @@ import type {
     PdfTableElement
 } from '../pdf/types';
 import type { DocxBlock, DocxCell, DocxCellDetail, DocxDocument, DocxRun } from '../docx/types';
+import type { ConvertProgress } from './index';
 
 /** blocksToPdf 选项 */
 export interface BlocksToPdfOptions {
@@ -37,6 +38,10 @@ export interface BlocksToPdfOptions {
     margin?: number | { top?: number; right?: number; bottom?: number; left?: number };
     /** 是否自动探测系统字体（默认 true，仅 Node 端有效） */
     autoFont?: boolean;
+    /** PDF 排版进度（由 generatePdf 逐元素回调） */
+    onProgress?: (progress: ConvertProgress) => void;
+    /** 取消信号：排版过程中逐元素检查 */
+    signal?: AbortSignal;
 }
 
 /** 行内 run -> PDF run */
@@ -346,6 +351,19 @@ export async function blocksToPdf(
     }
 
     const assets = resolveAssets(options.assets);
+    const forwardProgress = options.onProgress
+        ? (info: { stage?: 'layout' | 'save'; completed: number; total: number; message?: string }) => {
+              options.onProgress?.({
+                  stage: info.stage === 'save' ? 'save' : 'layout',
+                  message: info.message ?? '正在排版 PDF…',
+                  percent:
+                      info.stage === 'save'
+                          ? 98
+                          : 30 + Math.round((65 * info.completed) / Math.max(1, info.total))
+              });
+          }
+        : undefined;
+    const pdfOptions = { assets, signal: options.signal, onProgress: forwardProgress };
 
     const baseSpec: PdfDocumentSpec = {
         metadata: Array.isArray(input) ? undefined : input.metadata,
@@ -361,7 +379,7 @@ export async function blocksToPdf(
 
     // 无目录：单遍排版
     if (!hasToc) {
-        return jsonToPdf({ ...baseSpec, elements: blocks.flatMap((b) => blockToElements(b)) }, { assets });
+        return jsonToPdf({ ...baseSpec, elements: blocks.flatMap((b) => blockToElements(b)) }, pdfOptions);
     }
 
     /**
@@ -380,7 +398,7 @@ export async function blocksToPdf(
                 }
             }
         },
-        { assets }
+        pdfOptions
     );
 
     const headingPages = new Map<string, number>();
@@ -391,7 +409,7 @@ export async function blocksToPdf(
 
     return jsonToPdf(
         { ...baseSpec, elements: blocks.flatMap((b) => blockToElements(b, { headingPages })) },
-        { assets }
+        pdfOptions
     );
 }
 

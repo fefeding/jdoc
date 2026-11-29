@@ -85,6 +85,11 @@ export type HostToWebview =
    */
   | { type: 'convertAck' }
   /**
+   * 转换结束/失败/取消：清掉 webview 状态栏里「请选择目标格式」的临时文案。
+   * 没有它，30 秒超时或用户取消后状态栏会一直停在中间态，看起来像卡死。
+   */
+  | { type: 'convertStatus'; kind: 'done' | 'error' | 'cancel'; message?: string }
+  /**
    * 栅格化请求：把整份 PDF 逐页渲染成 PNG，逐页回传（见 WebviewToHost.rasterizePage）。
    *
    * 之所以由 webview 而非宿主栅格化：pdfjs 在 Node 侧渲染依赖 @napi-rs/canvas，

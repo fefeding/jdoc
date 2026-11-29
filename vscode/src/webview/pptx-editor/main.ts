@@ -3923,6 +3923,16 @@ window.addEventListener('message', async (event: MessageEvent<HostToWebview>) =>
         // 宿主已收到转换请求、选择框即将弹出
         toast(t('toast.convertAck'), 'info');
         break;
+      case 'convertStatus':
+        toast(
+          msg.kind === 'done'
+            ? t('toast.convertDone')
+            : msg.kind === 'cancel'
+              ? t('toast.convertCanceled')
+              : t('toast.convertFailed', msg.message || ''),
+          msg.kind === 'error' ? 'error' : 'info'
+        );
+        break;
     }
   } catch (e: any) {
     console.error('[pptx-webview] Message failed:', e);

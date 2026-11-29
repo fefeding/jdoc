@@ -9,7 +9,7 @@
 import { docxToHtml, type DocxSection } from '@fefeding/jdoc';
 import { officeCss } from './style';
 import { CHROME_CSS } from '../chrome';
-import { convertMenuEntry, copySelection, hasTextSelection, installContextMenu, notifyConvertAck, postConvert, setConvertStatusSink, setCurrentDocUri, setHostPostMessage } from '../chrome';
+import { convertMenuEntry, copySelection, hasTextSelection, installContextMenu, notifyConvertAck, notifyConvertStatus, postConvert, setConvertStatusSink, setCurrentDocUri, setHostPostMessage } from '../chrome';
 import { createZoom, createZoomCluster } from '../zoom';
 import { setLocale, t } from '../i18n';
 import { toast } from './framework';
@@ -625,6 +625,9 @@ window.addEventListener('message', async (event: MessageEvent<HostToWebview>) =>
         case 'convertAck':
             // 宿主已收到转换请求、选择框即将弹出
             notifyConvertAck();
+            break;
+        case 'convertStatus':
+            notifyConvertStatus(msg.kind, msg.message);
             break;
     }
 });
